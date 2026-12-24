@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import numpy as np
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from scipy import ndimage
 import uvicorn
 
@@ -293,6 +293,67 @@ def _process_remove_bg(
     return out_buf.getvalue(), used_engine
 
 
+def _process_upscale(
+    image_bytes: bytes,
+    scale: int = 2,
+    sharpen: float = 1.25,
+) -> tuple[bytes, int, int, int, int]:
+    """Upscale ảnh 2x kèm tăng nét thông minh (chống viền đen cho ảnh nền trong suốt)."""
+    pil_img = Image.open(io.BytesIO(image_bytes))
+    pil_img = ImageOps.exif_transpose(pil_img)
+
+    has_alpha = "A" in pil_img.getbands()
+    if has_alpha:
+        pil_img = pil_img.convert("RGBA")
+    else:
+        pil_img = pil_img.convert("RGB")
+
+    orig_w, orig_h = pil_img.size
+    safe_scale = max(2, min(3, int(scale)))
+    max_output_dim = 2800
+    target_w = orig_w * safe_scale
+    target_h = orig_h * safe_scale
+    if max(target_w, target_h) > max_output_dim:
+        fit = max_output_dim / max(target_w, target_h)
+        target_w = max(orig_w, int(round(target_w * fit)))
+        target_h = max(orig_h, int(round(target_h * fit)))
+
+    safe_sharpen = max(1.0, min(2.0, float(sharpen)))
+
+    if has_alpha:
+        rgba_arr = np.asarray(pil_img, dtype=np.uint8).copy()
+        alpha_arr = rgba_arr[:, :, 3]
+        rgb_arr = rgba_arr[:, :, :3]
+
+        # Fill completely transparent background pixels with nearest visible RGB before resizing
+        # so Lanczos resampling & UnsharpMask never pull black RGB (0,0,0) into logo edges.
+        visible = alpha_arr >= 20
+        transparent = ~visible
+        if np.any(visible) and np.any(transparent):
+            _, indices = ndimage.distance_transform_edt(transparent, return_indices=True)
+            rgb_arr[transparent] = rgb_arr[indices[0][transparent], indices[1][transparent]]
+
+        rgb_img = Image.fromarray(rgb_arr, mode="RGB").resize(
+            (target_w, target_h), Image.Resampling.LANCZOS
+        )
+        rgb_img = ImageEnhance.Sharpness(rgb_img).enhance(safe_sharpen)
+        rgb_img = rgb_img.filter(ImageFilter.UnsharpMask(radius=1.1, percent=60, threshold=2))
+
+        alpha_up = Image.fromarray(alpha_arr, mode="L").resize(
+            (target_w, target_h), Image.Resampling.BICUBIC
+        )
+        out_img = rgb_img.convert("RGBA")
+        out_img.putalpha(alpha_up)
+    else:
+        out_img = pil_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        out_img = ImageEnhance.Sharpness(out_img).enhance(safe_sharpen)
+        out_img = out_img.filter(ImageFilter.UnsharpMask(radius=1.1, percent=55, threshold=2))
+
+    out_buf = io.BytesIO()
+    out_img.save(out_buf, format="PNG")
+    return out_buf.getvalue(), orig_w, orig_h, target_w, target_h
+
+
 @app.get("/health")
 async def health_check():
     return {
@@ -302,7 +363,42 @@ async def health_check():
         "models": list(MODEL_PRESETS.keys()),
         "cached_models": list(_SESSION_CACHE.keys()),
         "white_garment_fix": True,
+        "upscale": True,
     }
+
+
+@app.post("/api/poster/upscale")
+async def upscale_image_file(
+    file: UploadFile = File(...),
+    scale: int = Form(2),
+    sharpen: float = Form(1.25),
+):
+    """Tăng độ phân giải 2x & làm nét ảnh mờ (hỗ trợ cả ảnh RGBA nền trong suốt)."""
+    try:
+        raw_bytes = await file.read()
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+        output_png, orig_w, orig_h, out_w, out_h = await asyncio.to_thread(
+            _process_upscale,
+            raw_bytes,
+            scale,
+            sharpen,
+        )
+        return Response(
+            content=output_png,
+            media_type="image/png",
+            headers={
+                "X-Upscale-Engine": "pillow:lanczos-sharp",
+                "X-Original-Size": f"{orig_w}x{orig_h}",
+                "X-Output-Size": f"{out_w}x{out_h}",
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to upscale image: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Image upscale failed: {str(exc)}")
 
 
 @app.post("/api/poster/remove-bg")

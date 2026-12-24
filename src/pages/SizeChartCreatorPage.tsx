@@ -30,6 +30,7 @@ import {
   ChevronDown,
   Copy,
   ClipboardPaste,
+  ZoomIn,
 } from 'lucide-react'
 import {
   copyTextToClipboard,
@@ -52,6 +53,14 @@ import {
   type BgRemovalOptions,
 } from '@/lib/bgRemoval'
 import { BgRemovalModeControl } from '@/components/bg-removal/BgRemovalModeControl'
+import {
+  IMAGE_EXPORT_FORMAT_OPTIONS,
+  blobToDataUrl,
+  convertDataUrlToExportBlob,
+  exportCanvasToBlob,
+  upscaleImage2x,
+  type ImageExportFormat,
+} from '@/lib/imageUpscale'
 import {
   SIZE_CHART_PRESETS,
   DEFAULT_ECOSYSTEM_BRANDS,
@@ -193,6 +202,8 @@ export default function SizeChartCreatorPage() {
   const [productCutoutSrc, setProductCutoutSrc] = useState<string | null>(() => initialDraft?.productCutoutSrc ?? null)
   const [productViewMode, setProductViewMode] = useState<'cutout' | 'original'>(() => initialDraft?.productViewMode ?? 'cutout')
   const [isRemovingBg, setIsRemovingBg] = useState<boolean>(false)
+  const [isUpscalingProduct, setIsUpscalingProduct] = useState<boolean>(false)
+  const [exportFormat, setExportFormat] = useState<ImageExportFormat>('png')
   const [bgStepText, setBgStepText] = useState<string>('')
   const [loadingPercent, setLoadingPercent] = useState<number>(0)
   const [rawProductFile, setRawProductFile] = useState<File | null>(null)
@@ -382,6 +393,38 @@ export default function SizeChartCreatorPage() {
           setIsRemovingBg(false)
           setBgStepText('')
         })
+    }
+  }
+
+  const handleUpscaleProduct2x = async () => {
+    const useOriginal = productViewMode === 'original' || !productCutoutSrc
+    const source = useOriginal
+      ? rawProductFile || productRawImageSrc || productImageSrc
+      : productCutoutSrc
+    if (!source) return
+
+    setIsUpscalingProduct(true)
+    setBgStepText('Đang tăng nét 2x cho ảnh sản phẩm...')
+    try {
+      const res = await upscaleImage2x(source, { scale: 2, sharpen: 1.25 })
+      const dataUrl = await blobToDataUrl(res.blob)
+      if (useOriginal) {
+        setProductRawImageSrc(dataUrl)
+        setProductImageSrc(dataUrl)
+        setRawProductFile(new File([res.blob], 'product_2x.png', { type: 'image/png' }))
+      } else {
+        setProductCutoutSrc(dataUrl)
+        setProductViewMode('cutout')
+        setProductImageSrc(dataUrl)
+      }
+      showToast(
+        `Đã làm nét ảnh 2x (${res.width}×${res.height}px${res.engine === 'canvas' ? ' • Canvas' : ''})!`
+      )
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể làm nét ảnh sản phẩm.')
+    } finally {
+      setIsUpscalingProduct(false)
+      setBgStepText('')
     }
   }
 
@@ -1044,7 +1087,9 @@ export default function SizeChartCreatorPage() {
         }
 
         if (dataUrl) {
-          const a = document.createElement('a')
+          const formatMeta =
+            IMAGE_EXPORT_FORMAT_OPTIONS.find((f) => f.id === exportFormat) ||
+            IMAGE_EXPORT_FORMAT_OPTIONS[0]
           const cleanName = chartTitle
             .toLowerCase()
             .replace(/[^a-z0-9]/g, '_')
@@ -1052,12 +1097,30 @@ export default function SizeChartCreatorPage() {
 
           const fileSuffix = '2x1_1920x960'
           const timeSuffix = Date.now().toString().slice(-4)
+          const filename = `Bang_Size_${cleanName || 'Chuan'}_${fileSuffix}_${timeSuffix}.${formatMeta.extension}`
 
-          a.href = dataUrl
-          a.download = `Bang_Size_${cleanName || 'Chuan'}_${fileSuffix}_${timeSuffix}.png`
-          document.body.appendChild(a)
-          a.click()
-          document.body.removeChild(a)
+          const exportBlob = await convertDataUrlToExportBlob(dataUrl, exportFormat, {
+            quality: 0.92,
+            jpegBackground: '#FFFFFF',
+          })
+
+          const a = document.createElement('a')
+          a.download = filename
+          if (exportBlob) {
+            const blobUrl = URL.createObjectURL(exportBlob)
+            a.href = blobUrl
+            document.body.appendChild(a)
+            a.click()
+            document.body.removeChild(a)
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 4000)
+            const sizeKb = Math.max(1, Math.round(exportBlob.size / 1024))
+            showToast(`Đã xuất ${formatMeta.label} Bảng Size (${sizeKb} KB)!`)
+          } else {
+            a.href = dataUrl
+            document.body.appendChild(a)
+            a.click()
+            document.body.removeChild(a)
+          }
 
           setIsExporting(false)
           setExportMessage(null)
@@ -1613,34 +1676,37 @@ export default function SizeChartCreatorPage() {
         }
       }
 
-      // 9. XUẤT FILE ẢNH THEO KHỔ ĐÃ CHỌN
-      setExportMessage(`Đang đóng gói file PNG ${currentFrameConfig.resolution}...`)
-      canvas.toBlob(
-        (blob) => {
-          if (!blob) throw new Error('Không thể tạo file ảnh Blob')
-          const url = URL.createObjectURL(blob)
-          const a = document.createElement('a')
-          const cleanName = chartTitle
-            .toLowerCase()
-            .replace(/[^a-z0-9]/g, '_')
-            .replace(/_+/g, '_')
+      // 9. XUẤT FILE ẢNH THEO KHỔ & ĐỊNH DẠNG ĐÃ CHỌN
+      const formatMeta =
+        IMAGE_EXPORT_FORMAT_OPTIONS.find((f) => f.id === exportFormat) ||
+        IMAGE_EXPORT_FORMAT_OPTIONS[0]
+      setExportMessage(`Đang đóng gói file ${formatMeta.label} ${currentFrameConfig.resolution}...`)
+      const blob = await exportCanvasToBlob(canvas, exportFormat, {
+        quality: 0.92,
+        jpegBackground: '#FFFFFF',
+      })
+      if (!blob) throw new Error('Không thể tạo file ảnh Blob')
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      const cleanName = chartTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '_')
+        .replace(/_+/g, '_')
 
-          const fileSuffix = '2x1_1920x960'
-          const timeSuffix = Date.now().toString().slice(-4)
+      const fileSuffix = '2x1_1920x960'
+      const timeSuffix = Date.now().toString().slice(-4)
 
-          a.href = url
-          a.download = `Bang_Size_${cleanName || 'Chuan'}_${fileSuffix}_${timeSuffix}.png`
-          document.body.appendChild(a)
-          a.click()
-          document.body.removeChild(a)
-          URL.revokeObjectURL(url)
+      a.href = url
+      a.download = `Bang_Size_${cleanName || 'Chuan'}_${fileSuffix}_${timeSuffix}.${formatMeta.extension}`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      setTimeout(() => URL.revokeObjectURL(url), 4000)
 
-          setIsExporting(false)
-          setExportMessage(null)
-        },
-        'image/png',
-        1.0
-      )
+      const sizeKb = Math.max(1, Math.round(blob.size / 1024))
+      showToast(`Đã xuất ${formatMeta.label} Bảng Size (${sizeKb} KB)!`)
+      setIsExporting(false)
+      setExportMessage(null)
     } catch (err: any) {
       console.error('Lỗi khi xuất ảnh bảng size:', err)
       alert('Không thể xuất ảnh: ' + (err.message || 'Lỗi không xác định'))
@@ -1734,6 +1800,28 @@ export default function SizeChartCreatorPage() {
 
         {/* Right: Nút Xuất & Thao tác */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {/* Bộ chọn định dạng xuất (PNG / JPG / WebP) */}
+          <div
+            className="flex items-center gap-0.5 p-0.5 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[10px] sm:text-[10.5px] font-bold"
+            title="Chọn định dạng ảnh Bảng Size khi xuất (PNG nét gốc, JPG/WebP nhẹ gửi Zalo)"
+          >
+            {IMAGE_EXPORT_FORMAT_OPTIONS.map((fmt) => (
+              <button
+                key={fmt.id}
+                type="button"
+                onClick={() => setExportFormat(fmt.id)}
+                title={fmt.hint}
+                className={`px-1.5 sm:px-2 py-1 rounded-lg transition-all cursor-pointer ${
+                  exportFormat === fmt.id
+                    ? 'bg-[#006139] text-white shadow-2xs'
+                    : 'text-[var(--muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                {fmt.label}
+              </button>
+            ))}
+          </div>
+
           {/* Nút Tạo Bảng Mới */}
           <button
             type="button"
@@ -1761,7 +1849,10 @@ export default function SizeChartCreatorPage() {
             ) : (
               <>
                 <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                <span className="hidden sm:inline">XUẤT {currFrame.shortLabel.toUpperCase()}</span>
+                <span className="hidden sm:inline">
+                  XUẤT {exportFormat === 'jpeg' ? 'JPG' : exportFormat === 'webp' ? 'WebP' : 'PNG'}{' '}
+                  {currFrame.shortLabel.toUpperCase()}
+                </span>
                 <span className="sm:hidden">XUẤT</span>
               </>
             )}
@@ -2330,24 +2421,46 @@ export default function SizeChartCreatorPage() {
                       </div>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={handleManualRemoveBg}
-                      disabled={isRemovingBg}
-                      className="w-full py-1.5 px-3 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
-                    >
-                      {isRemovingBg ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>{bgStepText || 'Đang tách nền...'}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>{productCutoutSrc ? 'Tách nền AI lại' : 'Tách Nền AI Tự Động'}</span>
-                        </>
-                      )}
-                    </button>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleManualRemoveBg}
+                        disabled={isRemovingBg || isUpscalingProduct}
+                        className="py-1.5 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
+                      >
+                        {isRemovingBg ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            <span className="truncate">{bgStepText || 'Đang tách nền...'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{productCutoutSrc ? 'Tách nền AI lại' : 'Tách Nền AI'}</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleUpscaleProduct2x}
+                        disabled={isRemovingBg || isUpscalingProduct}
+                        className="py-1.5 px-2.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
+                        title="Tăng độ phân giải 2x & làm nét ảnh sản phẩm mờ"
+                      >
+                        {isUpscalingProduct ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            <span className="truncate">Đang nét 2x...</span>
+                          </>
+                        ) : (
+                          <>
+                            <ZoomIn className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">Làm nét 2x</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </>
               ) : (
@@ -2869,11 +2982,20 @@ export default function SizeChartCreatorPage() {
                         <button
                           type="button"
                           onClick={handleManualRemoveBg}
-                          disabled={isRemovingBg}
-                          className="flex items-center gap-1 text-[10px] font-bold py-1 px-2.5 rounded-lg bg-[#006139] hover:bg-[#004e2e] text-white cursor-pointer transition-colors"
+                          disabled={isRemovingBg || isUpscalingProduct}
+                          className="flex items-center gap-1 text-[10px] font-bold py-1 px-2.5 rounded-lg bg-[#006139] hover:bg-[#004e2e] text-white cursor-pointer transition-colors disabled:opacity-60"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
                           <span>{productCutoutSrc ? 'Tách nền lại' : 'Tách nền AI'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleUpscaleProduct2x}
+                          disabled={isRemovingBg || isUpscalingProduct}
+                          className="flex items-center gap-1 text-[10px] font-bold py-1 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white cursor-pointer transition-colors disabled:opacity-60"
+                        >
+                          <ZoomIn className="w-3.5 h-3.5" />
+                          <span>{isUpscalingProduct ? 'Đang nét...' : 'Làm nét 2x'}</span>
                         </button>
                       </div>
                     </>

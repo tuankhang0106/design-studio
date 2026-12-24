@@ -4,18 +4,27 @@ import {
   TableProperties,
   Palette,
   Sparkles,
-  Shirt,
+  Layers,
+  BadgeCheck,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
+const DigitalSignaturePage = lazy(() => import('./pages/DigitalSignaturePage'))
 const PosterCreatorPage = lazy(() => import('./pages/PosterCreatorPage'))
 const SizeChartCreatorPage = lazy(() => import('./pages/SizeChartCreatorPage'))
 const ColorPalettePage = lazy(() => import('./pages/ColorPalettePage'))
 const MockupColorPage = lazy(() => import('./pages/MockupColorPage'))
 
 const DESIGN_TOOLS = [
+  {
+    to: '/digital-signature',
+    icon: BadgeCheck,
+    name: 'Chữ Ký Số',
+    desc: 'Tạo tem xác thực Signature Valid tùy chỉnh ngày giờ',
+    badge: 'Tem ký',
+  },
   {
     to: '/poster',
     icon: Sparkles,
@@ -39,9 +48,9 @@ const DESIGN_TOOLS = [
   },
   {
     to: '/mockup-color',
-    icon: Shirt,
-    name: 'Phối Màu Áo',
-    desc: 'Chọn phôi áo mặc định & đổi màu theo bảng màu',
+    icon: Layers,
+    name: 'Phối Màu',
+    desc: 'Phối màu sản phẩm & bảng màu vải thực tế',
     badge: 'Mockup',
   },
 ] as const
@@ -250,11 +259,12 @@ export default function App() {
             collapsed={sidebarCollapsed}
             onToggle={() => setSidebarCollapsed((prev) => !prev)}
           />
-          <main className="flex-1 p-0 overflow-hidden">
+          <main className="flex-1 h-full min-w-0 min-h-0 flex flex-col p-0 overflow-hidden">
             <PageErrorBoundary>
               <Suspense fallback={<PageFallback />}>
                 <Routes>
                   <Route path="/" element={<Navigate to="/poster" replace />} />
+                  <Route path="/digital-signature" element={<DigitalSignaturePage />} />
                   <Route path="/poster" element={<PosterCreatorPage />} />
                   <Route path="/size-chart" element={<SizeChartCreatorPage />} />
                   <Route path="/color-palette" element={<ColorPalettePage />} />

@@ -17,6 +17,7 @@ import {
   Palette,
   Copy,
   ClipboardPaste,
+  ZoomIn,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -41,9 +42,15 @@ import {
   type BgRemovalOptions,
 } from '@/lib/bgRemoval'
 import { BgRemovalModeControl } from '@/components/bg-removal/BgRemovalModeControl'
+import {
+  IMAGE_EXPORT_FORMAT_OPTIONS,
+  exportCanvasToBlob,
+  upscaleImage2x,
+  type ImageExportFormat,
+} from '@/lib/imageUpscale'
 
 // Khung poster chính thức (941 x 1672)
-const DEFAULT_POSTER_FRAME = '/khung_poster.png'
+const DEFAULT_POSTER_FRAME = '/poster_wireframe_final.png'
 
 // Logo watermark chính thức (LOGO CÔNG TY DỌC)
 const DEFAULT_WATERMARK_LOGO = '/logo_company_vertical.png'
@@ -185,7 +192,7 @@ export default function PosterCreatorPage() {
   const rightTextBoxRef = useRef<HTMLDivElement>(null)
   const dragMovedRef = useRef(false)
   const [snapGuideActive, setSnapGuideActive] = useState(false)
-  const [hasSubText, setHasSubText] = useState(true)
+  const [hasSubText, setHasSubText] = useState(false)
   const [subTextWidth, setSubTextWidth] = useState(90)
   const [sizeTableRatio, setSizeTableRatio] = useState(54) // % bề rộng dành cho Bảng Size bên trái
   const [subEditorTab, setSubEditorTab] = useState<'size' | 'content' | 'colors'>('size')
@@ -480,6 +487,7 @@ export default function PosterCreatorPage() {
 
   const [canvasWidth, setCanvasWidth] = useState(380)
   const [showGuideLines, setShowGuideLines] = useState(true)
+  const [exportFormat, setExportFormat] = useState<ImageExportFormat>('png')
   const [isExporting, setIsExporting] = useState(false)
   const [exportSuccess, setExportSuccess] = useState(false)
 
@@ -622,6 +630,90 @@ export default function PosterCreatorPage() {
       setTimeout(() => {
         setSlotLoading({ active: false, percent: 0, text: '' })
       }, 350)
+    }
+  }
+
+  const handleUpscaleSlotImage = async (target: 'single' | 'item1' | 'item2') => {
+    const slotState =
+      target === 'single'
+        ? { orig: singleOriginal, cut: singleCutout, mode: singlePreviewMode, raw: singleRawFile }
+        : target === 'item1'
+          ? { orig: item1Original, cut: item1Cutout, mode: item1PreviewMode, raw: item1RawFile }
+          : { orig: item2Original, cut: item2Cutout, mode: item2PreviewMode, raw: item2RawFile }
+
+    const useOriginal = slotState.mode === 'original' || !slotState.cut
+    const source = useOriginal ? slotState.orig || slotState.raw : slotState.cut
+    if (!source) return
+
+    const targetLabel = target === 'single' ? 'Sản phẩm' : target === 'item1' ? 'SP 1' : 'SP 2'
+    setLoadingMap((prev) => ({
+      ...prev,
+      [target]: { active: true, percent: 40, text: `Đang tăng nét 2x cho ${targetLabel}...` },
+    }))
+
+    try {
+      const res = await upscaleImage2x(source, { scale: 2, sharpen: 1.25 })
+      const nextUrl = URL.createObjectURL(res.blob)
+      setLoadingMap((prev) => ({
+        ...prev,
+        [target]: {
+          active: true,
+          percent: 100,
+          text: `Đã làm nét 2x (${res.width}×${res.height}px)!`,
+        },
+      }))
+
+      if (useOriginal) {
+        const nextFile = new File([res.blob], `${target}_2x.png`, { type: 'image/png' })
+        if (target === 'single') {
+          setSingleOriginal((prev) => {
+            if (prev?.startsWith('blob:') && prev !== singleCutout) URL.revokeObjectURL(prev)
+            return nextUrl
+          })
+          setSingleRawFile(nextFile)
+        } else if (target === 'item1') {
+          setItem1Original((prev) => {
+            if (prev?.startsWith('blob:') && prev !== item1Cutout) URL.revokeObjectURL(prev)
+            return nextUrl
+          })
+          setItem1RawFile(nextFile)
+        } else {
+          setItem2Original((prev) => {
+            if (prev?.startsWith('blob:') && prev !== item2Cutout) URL.revokeObjectURL(prev)
+            return nextUrl
+          })
+          setItem2RawFile(nextFile)
+        }
+      } else {
+        if (target === 'single') {
+          setSingleCutout((prev) => {
+            if (prev?.startsWith('blob:') && prev !== singleOriginal) URL.revokeObjectURL(prev)
+            return nextUrl
+          })
+          setSinglePreviewMode('cutout')
+        } else if (target === 'item1') {
+          setItem1Cutout((prev) => {
+            if (prev?.startsWith('blob:') && prev !== item1Original) URL.revokeObjectURL(prev)
+            return nextUrl
+          })
+          setItem1PreviewMode('cutout')
+        } else {
+          setItem2Cutout((prev) => {
+            if (prev?.startsWith('blob:') && prev !== item2Original) URL.revokeObjectURL(prev)
+            return nextUrl
+          })
+          setItem2PreviewMode('cutout')
+        }
+      }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Không thể làm nét ảnh. Vui lòng thử lại!')
+    } finally {
+      setTimeout(() => {
+        setLoadingMap((prev) => ({
+          ...prev,
+          [target]: { active: false, percent: 0, text: '' },
+        }))
+      }, 450)
     }
   }
 
@@ -1542,16 +1634,19 @@ export default function PosterCreatorPage() {
         }
       }
 
-      // 4. Tải file PNG (dùng toBlob để tránh giới hạn độ dài URL và tiết kiệm bộ nhớ, fallback toDataURL)
+      // 4. Tải file theo định dạng chọn (PNG / JPG / WebP)
+      const formatMeta =
+        IMAGE_EXPORT_FORMAT_OPTIONS.find((f) => f.id === exportFormat) || IMAGE_EXPORT_FORMAT_OPTIONS[0]
       const sanitizedName = (productName || 'Poster')
         .toLowerCase()
         .replace(/[^a-z0-9àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]+/gi, '_')
         .slice(0, 40)
-      const filename = `Poster_${sanitizedName}_${Date.now()}.png`
+      const filename = `Poster_${sanitizedName}_${Date.now()}.${formatMeta.extension}`
 
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/png', 1.0)
-      )
+      const blob = await exportCanvasToBlob(canvas, exportFormat, {
+        quality: 0.92,
+        jpegBackground: '#FFFFFF',
+      })
       const link = document.createElement('a')
       link.download = filename
 
@@ -1563,7 +1658,7 @@ export default function PosterCreatorPage() {
         document.body.removeChild(link)
         setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
       } else {
-        link.href = canvas.toDataURL('image/png')
+        link.href = canvas.toDataURL(formatMeta.mimeType, 0.92)
         document.body.appendChild(link)
         link.click()
         document.body.removeChild(link)
@@ -1606,6 +1701,29 @@ export default function PosterCreatorPage() {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {/* Bộ chọn định dạng xuất (PNG / JPG / WebP) */}
+          <div
+            className="flex items-center gap-0.5 p-0.5 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[10px] sm:text-[10.5px] font-bold"
+            title="Chọn định dạng ảnh Poster khi xuất (PNG nét gốc, JPG/WebP nhẹ gửi Zalo)"
+          >
+            {IMAGE_EXPORT_FORMAT_OPTIONS.map((fmt) => (
+              <button
+                key={fmt.id}
+                type="button"
+                onClick={() => setExportFormat(fmt.id)}
+                title={fmt.hint}
+                className={cn(
+                  'px-1.5 sm:px-2 py-1 rounded-lg transition-all cursor-pointer',
+                  exportFormat === fmt.id
+                    ? 'bg-[#006139] text-white shadow-2xs'
+                    : 'text-[var(--muted)] hover:text-[var(--text)]'
+                )}
+              >
+                {fmt.label}
+              </button>
+            ))}
+          </div>
+
           <Button
             type="button"
             variant="outline"
@@ -1638,7 +1756,9 @@ export default function PosterCreatorPage() {
             ) : (
               <>
                 <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Xuất Poster</span>
+                <span className="hidden sm:inline">
+                  Xuất {exportFormat === 'jpeg' ? 'JPG' : exportFormat === 'webp' ? 'WebP' : 'PNG'}
+                </span>
                 <span className="sm:hidden">Xuất</span>
               </>
             )}
@@ -1960,20 +2080,30 @@ export default function PosterCreatorPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between pt-1">
-                    {singleRawFile ? (
+                  <div className="flex items-center justify-between pt-1 gap-2 flex-wrap">
+                    <div className="flex items-center gap-2.5">
+                      {singleRawFile && (
+                        <button
+                          type="button"
+                          disabled={loadingMap.single.active}
+                          onClick={() => processImageBgRemoval(singleRawFile, 'single')}
+                          className="text-[10px] font-bold text-[#006139] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>Tách nền lại</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={loadingMap.single.active}
-                        onClick={() => processImageBgRemoval(singleRawFile, 'single')}
-                        className="text-[10px] font-bold text-[#006139] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        onClick={() => handleUpscaleSlotImage('single')}
+                        className="text-[10px] font-bold text-amber-700 dark:text-amber-300 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        title="Tăng độ phân giải 2x & làm nét ảnh sản phẩm mờ"
                       >
-                        <Sparkles className="w-3 h-3" />
-                        <span>Tách nền lại</span>
+                        <ZoomIn className="w-3 h-3" />
+                        <span>Làm nét 2x</span>
                       </button>
-                    ) : (
-                      <span />
-                    )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
@@ -2084,20 +2214,30 @@ export default function PosterCreatorPage() {
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between">
-                      {item1RawFile ? (
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1.5">
+                        {item1RawFile && (
+                          <button
+                            type="button"
+                            disabled={loadingMap.item1.active}
+                            onClick={() => processImageBgRemoval(item1RawFile, 'item1')}
+                            className="text-[9px] font-bold text-[#006139] hover:underline flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Sparkles className="w-2.5 h-2.5" />
+                            <span>Tách lại</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={loadingMap.item1.active}
-                          onClick={() => processImageBgRemoval(item1RawFile, 'item1')}
-                          className="text-[9px] font-bold text-[#006139] hover:underline flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                          onClick={() => handleUpscaleSlotImage('item1')}
+                          className="text-[9px] font-bold text-amber-700 dark:text-amber-300 hover:underline flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                          title="Tăng nét 2x cho ảnh SP 1"
                         >
-                          <Sparkles className="w-2.5 h-2.5" />
-                          <span>Tách lại</span>
+                          <ZoomIn className="w-2.5 h-2.5" />
+                          <span>Nét 2x</span>
                         </button>
-                      ) : (
-                        <span />
-                      )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
@@ -2206,20 +2346,30 @@ export default function PosterCreatorPage() {
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between">
-                      {item2RawFile ? (
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1.5">
+                        {item2RawFile && (
+                          <button
+                            type="button"
+                            disabled={loadingMap.item2.active}
+                            onClick={() => processImageBgRemoval(item2RawFile, 'item2')}
+                            className="text-[9px] font-bold text-[#006139] hover:underline flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Sparkles className="w-2.5 h-2.5" />
+                            <span>Tách lại</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={loadingMap.item2.active}
-                          onClick={() => processImageBgRemoval(item2RawFile, 'item2')}
-                          className="text-[9px] font-bold text-[#006139] hover:underline flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                          onClick={() => handleUpscaleSlotImage('item2')}
+                          className="text-[9px] font-bold text-amber-700 dark:text-amber-300 hover:underline flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                          title="Tăng nét 2x cho ảnh SP 2"
                         >
-                          <Sparkles className="w-2.5 h-2.5" />
-                          <span>Tách lại</span>
+                          <ZoomIn className="w-2.5 h-2.5" />
+                          <span>Nét 2x</span>
                         </button>
-                      ) : (
-                        <span />
-                      )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {

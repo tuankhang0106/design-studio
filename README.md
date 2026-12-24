@@ -30,7 +30,7 @@ pip install -r requirements.txt
 ### 2. Chạy phát triển (Dev)
 - Chạy nhanh cả Backend (`8200`) + Frontend (`5175`) trên Windows:
   ```bat
-  start_design_studio.bat
+  start.bat
   ```
 - Hoặc mở 2 terminal riêng:
   ```powershell
